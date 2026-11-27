@@ -1,6 +1,6 @@
 # Neural Audio Pipeline — Design
 
-- **Status**: Proposed (design only; no code in this repo implements it yet)
+- **Status**: Phase 0 benchmarking started; the production recorder still uses the spectral classifier.
 - **Date**: 2026-08-09
 - **Decision record**: [ADR-0007](adr/0007-tiered-neural-audio-pipeline.md)
 - **Supersedes in scope**: the classification half of [§7 Audio Pipeline](architecture.md#7-audio-pipeline-detailed).
@@ -557,6 +557,55 @@ Before any rollout:
 
 Each phase is independently shippable and independently revertible; `ClassifierFactory` falls back to
 `SPECTRAL` at every phase boundary.
+
+### Running the first Phase 0 benchmarks
+
+`Phase0AudioBenchmark` measures two candidate-window paths: the recorder's `AudioFeatures` +
+`SpectralClassifier` at its native 22,050 Hz, and the official YAMNet TFLite export on CPU
+(XNNPACK enabled, two threads). Each gets the same synthetic 185 Hz tone and approximately 975 ms
+of audio: the actual model takes **15,600 samples at 16 kHz**, not a rounded 0.96 s window.
+No microphone, recordings, labels, or network access on the phone are needed. The interpreter
+and model go in the instrumentation APK only. Ordinary instrumentation runs skip this benchmark.
+
+From the repo root, with JDK 17 and Android SDK `platform-tools` on `PATH` (PowerShell):
+
+```powershell
+$dir = 'app\build\phase0-model'
+New-Item -Force -ItemType Directory $dir | Out-Null
+curl.exe -fL 'https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/audio_classification/android/lite-model_yamnet_classification_tflite_1.tflite' -o "$dir\yamnet.tflite"
+if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$dir\yamnet.tflite").Hash -ne '10c95ea3eb9a7bb4cb8bddf6feb023250381008177ac162ce169694d05c317de') { throw 'YAMNet download or digest check failed' }
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+Select one dedicated test phone from `adb devices`, then install and run each backend in a
+**separate instrumentation process** so their memory high-water marks do not contaminate each other:
+
+```powershell
+$env:ANDROID_SERIAL = '<serial from adb devices>'
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb install -r app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk
+foreach ($backend in 'spectral', 'yamnet') {
+    adb shell am instrument -w -r -e class tech.future.sleepanalyzer.audio.Phase0AudioBenchmark -e phase0Backend $backend tech.future.sleepanalyzer.test/androidx.test.runner.AndroidJUnitRunner
+}
+```
+
+For each successful run, record the `INSTRUMENTATION_STATUS: phase0=` JSON row and check for
+`OK (1 test)`. Each row reports 10 excluded warm-ups, 100 measured invocations, mean/p50/p95
+wall latency (ms), wall and process-CPU real-time factors (time divided by audio duration),
+and process peak resident memory (`VmHWM`, KiB, including setup and the app/test runtime).
+These numbers exclude capture, cropping, resampling and encoding; they measure neither event
+accuracy nor overnight battery use. Run on idle phones at similar temperatures and record device
+class, build revision and charging state alongside the rows.
+
+The first **host-only smoke run** of the pinned model (Windows x64, Ryzen 7 PRO 7840U,
+Python LiteRT 2.1.6 / XNNPACK, two threads, same tone and run counts) produced 521 finite
+scores, with median **1.55 ms** and p95 **2.08 ms** for interpreter invocation. This checks
+that the fixture runs; it is not an Android timing result or a device-class baseline.
+
+**Gate still open:** collect physical low-end, mid-range and flagship measurements; add Silero
+and Whisper benchmarks; and score the spectral baseline and activity-gate recall against
+20–30 human-labelled nights (features and labels only, no raw audio). Synthetic runs do not
+count toward that corpus or justify enabling Tier 1.
 
 ---
 
