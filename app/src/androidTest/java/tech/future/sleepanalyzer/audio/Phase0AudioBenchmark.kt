@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
+import ai.onnxruntime.OrtEnvironment
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
@@ -34,10 +35,11 @@ class Phase0AudioBenchmark {
     @Test
     fun candidateWindow() {
         val backend = InstrumentationRegistry.getArguments().getString("phase0Backend")
-        assumeTrue("Opt-in benchmark: set phase0Backend to spectral or yamnet", backend != null)
+        assumeTrue("Opt-in benchmark: set phase0Backend to spectral, yamnet or silero", backend != null)
         when (backend) {
             "spectral" -> spectral()
             "yamnet" -> yamnet()
+            "silero" -> silero()
             else -> error("Unknown phase0Backend: $backend")
         }
     }
@@ -57,15 +59,20 @@ class Phase0AudioBenchmark {
         publish(report.put("backend", "spectral"))
     }
 
-    private fun yamnet() {
-        val model = instrumentation.context.assets.openFd("yamnet.tflite").use { asset ->
+    private fun verifiedModel(name: String, expectedSha256: String): ByteBuffer {
+        val model = instrumentation.context.assets.openFd(name).use { asset ->
             FileInputStream(asset.fileDescriptor).use { stream ->
                 stream.channel.map(FileChannel.MapMode.READ_ONLY, asset.startOffset, asset.length)
             }
         }
         val digest = MessageDigest.getInstance("SHA-256").apply { update(model.duplicate()) }
         val sha = digest.digest().joinToString("") { "%02x".format(it) }
-        check(sha == MODEL_SHA256) { "Unexpected yamnet.tflite SHA-256: $sha" }
+        check(sha == expectedSha256) { "Unexpected $name SHA-256: $sha" }
+        return model
+    }
+
+    private fun yamnet() {
+        val model = verifiedModel("yamnet.tflite", MODEL_SHA256)
         val options = Interpreter.Options().setNumThreads(2).setUseXNNPACK(true)
         Interpreter(model, options).use { interpreter ->
             val input = interpreter.getInputTensor(0)
@@ -85,8 +92,23 @@ class Phase0AudioBenchmark {
             scores.rewind()
             val values = FloatArray(521).also { scores.asFloatBuffer().get(it) }
             check(values.all { it.isFinite() } && values.any { it > 0f }) { "Invalid YAMNet output" }
-            publish(report.put("backend", "yamnet").put("modelSha256", sha)
+            publish(report.put("backend", "yamnet").put("modelSha256", MODEL_SHA256)
                 .put("runtime", TensorFlowLite.runtimeVersion()).put("threads", 2).put("xnnpack", true))
+        }
+    }
+
+    private fun silero() {
+        val model = verifiedModel("silero_vad.onnx", SILERO_SHA256)
+        val chunks = Array(WARMUPS + RUNS) { chunk ->
+            FloatArray(SILERO_CHUNK) { wave(chunk * SILERO_CHUNK + it, MODEL_RATE) }
+        }
+        withSileroStream(model) { predict ->
+            var chunk = 0
+            val report = measure(SILERO_CHUNK, MODEL_RATE) {
+                check(predict(chunks[chunk++]) in 0f..1f) { "Invalid Silero speech probability" }
+            }
+            publish(report.put("backend", "silero").put("modelSha256", SILERO_SHA256)
+                .put("runtime", OrtEnvironment.getEnvironment().version).put("provider", "CPU").put("threads", 1))
         }
     }
 
@@ -127,6 +149,7 @@ class Phase0AudioBenchmark {
         const val MODEL_RATE = 16_000
         const val MODEL_SAMPLES = 15_600
         const val MODEL_SHA256 = "10c95ea3eb9a7bb4cb8bddf6feb023250381008177ac162ce169694d05c317de"
+        const val SILERO_SHA256 = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
         const val WARMUPS = 10
         const val RUNS = 100
     }

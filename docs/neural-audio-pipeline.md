@@ -564,8 +564,16 @@ Each phase is independently shippable and independently revertible; `ClassifierF
 `SpectralClassifier` at its native 22,050 Hz, and the official YAMNet TFLite export on CPU
 (XNNPACK enabled, two threads). Each gets the same synthetic 185 Hz tone and approximately 975 ms
 of audio: the actual model takes **15,600 samples at 16 kHz**, not a rounded 0.96 s window.
-No microphone, recordings, labels, or network access on the phone are needed. The interpreter
-and model go in the instrumentation APK only. Ordinary instrumentation runs skip this benchmark.
+
+The `silero` backend times a different job: streaming speech detection on the same tone with
+Silero VAD v6.2 and ONNX Runtime's CPU provider (one thread). Each call consumes **512 new
+samples at 16 kHz (32 ms)**, prepends the previous 64 samples, and carries the recurrent state
+into the next call, as in the [upstream wrapper](https://github.com/snakers4/silero-vad/blob/be95df9152c0d7618fa1edfeb296fc3dae32376f/src/silero_vad/utils_vad.py).
+The stream starts with zero context and state. RTF counts only new audio; use it rather than
+raw per-call latency when comparing the cost of processing a second of audio.
+
+No microphone, recordings, labels, or network access on the phone are needed. The models
+and inference runtimes go in the instrumentation APK only. Ordinary instrumentation runs skip this benchmark.
 
 From the repo root, with JDK 17 and Android SDK `platform-tools` on `PATH` (PowerShell):
 
@@ -574,6 +582,8 @@ $dir = 'app\build\phase0-model'
 New-Item -Force -ItemType Directory $dir | Out-Null
 curl.exe -fL 'https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/audio_classification/android/lite-model_yamnet_classification_tflite_1.tflite' -o "$dir\yamnet.tflite"
 if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$dir\yamnet.tflite").Hash -ne '10c95ea3eb9a7bb4cb8bddf6feb023250381008177ac162ce169694d05c317de') { throw 'YAMNet download or digest check failed' }
+curl.exe -fL 'https://raw.githubusercontent.com/snakers4/silero-vad/be95df9152c0d7618fa1edfeb296fc3dae32376f/src/silero_vad/data/silero_vad.onnx' -o "$dir\silero_vad.onnx"
+if ($LASTEXITCODE -ne 0 -or (Get-FileHash "$dir\silero_vad.onnx").Hash -ne '1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3') { throw 'Silero download or digest check failed' }
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
@@ -584,7 +594,7 @@ Select one dedicated test phone from `adb devices`, then install and run each ba
 $env:ANDROID_SERIAL = '<serial from adb devices>'
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 adb install -r app\build\outputs\apk\androidTest\debug\app-debug-androidTest.apk
-foreach ($backend in 'spectral', 'yamnet') {
+foreach ($backend in 'spectral', 'yamnet', 'silero') {
     adb shell am instrument -w -r -e class tech.future.sleepanalyzer.audio.Phase0AudioBenchmark -e phase0Backend $backend tech.future.sleepanalyzer.test/androidx.test.runner.AndroidJUnitRunner
 }
 ```
@@ -602,8 +612,13 @@ Python LiteRT 2.1.6 / XNNPACK, two threads, same tone and run counts) produced 5
 scores, with median **1.55 ms** and p95 **2.08 ms** for interpreter invocation. This checks
 that the fixture runs; it is not an Android timing result or a device-class baseline.
 
-**Gate still open:** collect physical low-end, mid-range and flagship measurements; add Silero
-and Whisper benchmarks; and score the spectral baseline and activity-gate recall against
+A separate Windows x64 smoke run of the compiled Silero stream adapter (ONNX Runtime 1.23.2,
+CPU, one thread) took **0.141 ms median / 0.289 ms p95 per 32 ms chunk**. All 110 speech
+probabilities, including warm-ups, matched an independently constructed ONNX input/state loop
+within `1e-6`. This checks stream handling, not speech-detection accuracy or phone latency.
+
+**Gate still open:** collect physical low-end, mid-range and flagship measurements; add the
+Whisper benchmark; and score the spectral baseline and activity-gate recall against
 20–30 human-labelled nights (features and labels only, no raw audio). Synthetic runs do not
 count toward that corpus or justify enabling Tier 1.
 

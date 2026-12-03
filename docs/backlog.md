@@ -344,7 +344,7 @@ Each entry has a fixed shape:
   - **Tier-0 activity-gate recall measured and published.** This is the system-wide ceiling: any event the gate drops is invisible to every downstream tier and to any later offline pass (#31), so no model choice can recover it. Tune Tier 0 for high recall at the cost of precision — a Tier-1 false positive costs ~20 ms, a Tier-0 false negative costs the event.
 - **Dependencies**: None — this is the first phase.
 - **Notes**: Snore precision is the metric that matters most, because snoring drives the quality score. A model that improves recall while regressing snore precision is a net loss. Include a snore-heavy night to validate the episode rate limiter.
-- **Status**: In progress. The [Android benchmark and run instructions](neural-audio-pipeline.md#running-the-first-phase-0-benchmarks) cover spectral and YAMNet timing on synthetic input. Device-class results, Silero/Whisper runs, and labelled-night metrics are outstanding.
+- **Status**: In progress. The [Android benchmark and run instructions](neural-audio-pipeline.md#running-the-first-phase-0-benchmarks) cover spectral, YAMNet and streaming Silero VAD timing on synthetic input. Physical device-class results, the Whisper benchmark and labelled-night metrics are outstanding.
 
 ### 28. Tier 1 — YAMNet event tagging behind a default-off flag
 
